@@ -2,40 +2,58 @@
 
 One document, one pass, many projections. This is the whole system:
 
-```text
-   .usfx.xml (UTF-8)
-        |
-        v
-  usfx_parse        M1 tokenizer: closed vocabulary, SAX-style events,
-        |           explicit depth stack, zero-copy text spans,
-        |           bounded entity scratch, precise diagnostics
-        v
-  usfx_compile      M2 compiler: one listener pass over the events
-        |           lowers to fixed-width records (op + payload)
-        |           + one byte pool (attribute blobs, decoded text)
-        |           + books/chapters/verses index  =  usfx_doc
-        v
-   usfx_doc (caller buffers only; no allocation anywhere)
-        |
-        +--> usfx_render_html          M3: one chapter -> HTML fragment
-        +--> usfx_render_usfm          M3: one book -> USFM 3.0 (round-trip proof)
-        +--> usfx_search               M5: flattened verse text -> bounded hits
-        +--> usfx_render_search_hits   M5: hits -> HTML fragment
-        +--> usfx_render_book_list     M5: encounter-order nav -> HTML fragment
-        +--> usfx_nav_neighbor         M5: prev/next across book boundaries
-        +--> usfx_render_lexicon_popup M7: word -> C-rendered popup fragment
-        +--> usfx_route                M5: mutable hash buffer -> route
-        |
-        v
-  wasm_main.c       M4: fixed 280 MiB linear memory / 4 document slots
-                    + shared 24 MiB input, pointer exports
-        |
-        v
-  web/app.js        wiring only: fetch/copy/compile, innerHTML insertion,
-                    one delegated click handler, hash routing, CSS toggles
+```mermaid
+flowchart TD
+    xml[".usfx.xml (UTF-8)"] --> parse["usfx_parse — M1 tokenizer (UTF-8, closed vocabulary, explicit depth stack)"]
+    parse --> compile["usfx_compile — M2 compiler (fixed-width records, byte pool, BCV index)"]
+    compile --> doc["usfx_doc (caller buffers only; zero allocation)"]
+
+    subgraph projections["Pure Projections"]
+        html["usfx_render_html — M3 chapter HTML + data-v"]
+        usfm["usfx_render_usfm — M3 book USFM 3.0"]
+        search["usfx_search — M5 bounded verse hits"]
+        hits["usfx_render_search_hits — M5 paged hits + lexicon card"]
+        books["usfx_render_book_list — M5 encounter-order accordion nav"]
+        nav["usfx_nav_neighbor — M5 cross-book prev/next"]
+        route["usfx_route — M5 mutable hash router"]
+        popup["usfx_render_lexicon_popup — M7 word popup HTML"]
+    end
+
+    lex["lexicon.bin (Strong's + BDB)"] -.-> hits
+    lex -.-> popup
+
+    doc --> html
+    doc --> usfm
+    doc --> search
+    doc --> hits
+    doc --> books
+    doc --> nav
+    doc --> route
+
+    projections --> wasm["wasm_main.c — fixed 280 MiB linear memory (4 slots + shared 24 MiB input + lexicon)"]
+    wasm --> app["web/app.js — wiring only (fetch, compileQueue, innerHTML, hash routing, CSS toggles)"]
 ```
 
 ## Resident slots
+
+```mermaid
+flowchart LR
+    subgraph arena["Fixed 280 MiB WASM Linear Memory (280,550,912-byte Arena)"]
+        input["Shared Input Staging (24 MiB via compileQueue)"]
+        s0["Slot 0: WEB (83 books, OT + Deuterocanon)"]
+        s2["Slot 2: KJV (66 books, NT default)"]
+        s1["Slot 1: grcbyz (Greek NT, LTR)"]
+        s3["Slot 3: hboMT (Hebrew OT, RTL)"]
+        lexbin["Global Lexicon (8 MiB, Strong's + BDB)"]
+    end
+
+    s0 --> pane1["Pane 1: Reading Bible"]
+    s2 --> pane1
+    s1 --> pane2["Pane 2: Original Language (usfx_wasm_code_testament)"]
+    s3 --> pane2
+    lexbin -.-> pane1
+    lexbin -.-> pane2
+```
 
 The arena holds four disjoint document regions, one shared 24 MiB staging input
 buffer (25,165,824 bytes), plus one global lexicon: slot 0 = eng-web (WEB full
