@@ -1,0 +1,116 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Least-privilege default; only the Pages deployment job on main requests write scopes.
+permissions:
+  contents: read
+
+jobs:
+  # WHY: gates-then-publish — fetch fixtures on a clean runner, derive the
+  # lexicon and Hebrew MT USFX, run the full three-config C test suite (Debug,
+  # ASan/UBSan, ReleaseFast), verify zig fmt, and drive the compiled usfx.wasm
+  # end to end in Node before anything is deployed to GitHub Pages.
+  gates:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Zig 0.16.0
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Cache fetched fixtures and derived data
+        uses: actions/cache@v4
+        with:
+          path: cache
+          key: usfx-cache-${{ hashFiles('scripts/fetch.zig', 'scripts/build_lexicon.zig', 'scripts/build_hebrew_usfx.zig') }}
+
+      - name: Fetch external fixtures (idempotent)
+        run: zig run scripts/fetch.zig
+
+      - name: Build offline lexicon blob
+        run: zig run scripts/build_lexicon.zig
+
+      - name: Build tagged Hebrew MT USFX
+        run: zig run scripts/build_hebrew_usfx.zig
+
+      - name: Unified gate (Debug tests + wasm + web + zig fmt --check)
+        run: zig build check
+
+      - name: C test suite with ASan and UBSan
+        run: zig build test -Dsanitize=true
+
+      - name: C test suite under ReleaseFast
+        run: zig build test -Doptimize=ReleaseFast
+
+      - name: JS syntax check and end-to-end WASM smoke test
+        run: |
+          node --check web/app.js
+          node --check scripts/smoke_wasm.mjs
+          node scripts/smoke_wasm.mjs
+
+      - name: Verify self-contained web bundle (8 files)
+        run: |
+          for file in index.html app.js usfx.wasm lexicon.bin \
+                      fixture.usfx.xml greek.usfx.xml kjv.usfx.xml hebrew.usfx.xml; do
+            test -s "zig-out/web/$file" || { echo "missing zig-out/web/$file" >&2; exit 1; }
+          done
+          ls -lh zig-out/web/
+
+      - name: Upload verified web bundle for Pages
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: usfx-web-site
+          path: zig-out/web
+          if-no-files-found: error
+          retention-days: 7
+
+  # WHY: single verified hand-off — deploy the exact zig-out/web/ bundle built
+  # and smoke-tested by the gates job, never raw source files or cache archives.
+  pages:
+    needs: gates
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - name: Download verified web bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: usfx-web-site
+          path: site
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

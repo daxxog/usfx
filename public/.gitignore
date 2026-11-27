@@ -1,0 +1,5 @@
+# build outputs and fetched fixtures — never committed in the public repo
+.zig-cache/
+zig-out/
+cache/
+.DS_Store
